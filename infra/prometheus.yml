@@ -1,0 +1,15 @@
+# Scrapes Meridian's Micrometer registry. Interesting series to query:
+#   meridian_commands_total            — accepted commands by type
+#   meridian_commands_conflicts_total  — optimistic-lock races (retried)
+#   meridian_outbox_pending            — publication backlog (alert on growth!)
+#   meridian_transfers_total           — saga outcomes (COMPLETED/COMPENSATED/FAILED)
+#   meridian_projections_total         — applied vs duplicate_skipped
+#   resilience4j_circuitbreaker_state  — the FX breaker, live
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: meridian
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["app:8080"]

@@ -1,0 +1,133 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# MERIDIAN configuration
+#
+#   standalone (DEFAULT) → H2 + in-process event bus + in-memory adapters.
+#                          Zero infrastructure: `mvn spring-boot:run` just works.
+#   production           → PostgreSQL + Kafka + Redis (see docker-compose.yml).
+#                          Activate: SPRING_PROFILES_ACTIVE=production
+#
+# The two profiles swap ADAPTERS behind the same domain ports — that swap is
+# the whole point of the hexagonal architecture (see docs/ARCHITECTURE.md).
+# ═══════════════════════════════════════════════════════════════════════════
+
+spring:
+  application:
+    name: meridian
+  profiles:
+    default: standalone
+
+  # Java 21 virtual threads for Tomcat request handling and @Scheduled tasks.
+  threads:
+    virtual:
+      enabled: true
+
+  jpa:
+    hibernate:
+      ddl-auto: none          # Flyway owns the schema; Hibernate never touches DDL
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc.time_zone: UTC
+
+  flyway:
+    # {vendor} resolves to h2 / postgresql, keeping dialect-specific DDL apart.
+    locations: classpath:db/migration/{vendor}
+
+# ── Engine tuning ────────────────────────────────────────────────────────────
+meridian:
+  snapshot-every: 50               # write an aggregate snapshot every N events
+  outbox:
+    poll-interval-ms: 500          # outbox relay frequency
+    batch-size: 100
+  transfer:
+    recovery-interval-ms: 15000    # re-drive stuck sagas (DEBITED / COMPENSATING)
+    stuck-after-seconds: 30
+  rate-limit:
+    capacity: 50                   # token bucket size per client
+    refill-per-second: 25
+  security:
+    api-key: ""                    # non-blank → /api/** requires X-API-Key header
+  fx:
+    base-url: https://api.frankfurter.app   # free, real FX API; fallback rates if down
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      fx:
+        sliding-window-size: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 2
+  retry:
+    instances:
+      fx:
+        max-attempts: 3
+        wait-duration: 200ms
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: always
+
+logging:
+  pattern:
+    # %X{correlationId} is populated by CorrelationIdFilter (MDC)
+    console: "%d{HH:mm:ss.SSS} [%thread] [%X{correlationId:-–}] %-5level %logger{30} - %msg%n"
+  level:
+    com.meridian: INFO
+
+---
+# ═══ standalone profile ══════════════════════════════════════════════════════
+spring:
+  config:
+    activate:
+      on-profile: standalone
+  # Kafka/Redis infra isn't present in standalone mode — disable their
+  # auto-configuration so Boot doesn't try to connect or report health DOWN.
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
+  datasource:
+    url: jdbc:h2:mem:meridian;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+    driver-class-name: org.h2.Driver
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+
+---
+# ═══ production profile ══════════════════════════════════════════════════════
+spring:
+  config:
+    activate:
+      on-profile: production
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:meridian}
+    username: ${DB_USER:meridian}
+    password: ${DB_PASSWORD:meridian}
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+    consumer:
+      group-id: meridian-projections
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
